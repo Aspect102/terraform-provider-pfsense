@@ -121,6 +121,7 @@ func (p *pfsenseProvider) Resources(_ context.Context) []func() resource.Resourc
 	return []func() resource.Resource{
 		NewFirewallAliasResource,
 		NewFirewallRuleResource,
+		NewFirewallRuleOrderResource,
 		NewFirewallScheduleResource,
 		NewInterfaceVLANResource,
 		NewRoutingGatewayResource,

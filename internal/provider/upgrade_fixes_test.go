@@ -200,13 +200,19 @@ data "pfsense_interfaces" "all" {
 }
 
 // firewallRuleMock emulates /api/v2/firewall/rules and /api/v2/firewall/rule
-// with pfSense-style numeric `tracker` IDs and array-index `id`s.
+// with pfSense-style numeric `tracker` IDs and array-index `id`s. Like pfSense,
+// a `placement` on PATCH moves the rule to that index, and a change made
+// without `apply` takes effect only through /api/v2/firewall/apply.
 type firewallRuleMock struct {
 	mu             sync.Mutex
 	tracker        int64
 	deletes        int
 	injectEmptyTag bool
 	items          []map[string]any
+	// appliedPatches counts updates that reloaded the filter themselves;
+	// applies counts calls to the apply endpoint.
+	appliedPatches int
+	applies        int
 }
 
 func (m *firewallRuleMock) handler() http.Handler {
@@ -271,16 +277,31 @@ func (m *firewallRuleMock) handler() http.Handler {
 				writeEnvelope(w, 404, nil)
 				return
 			}
+			if body["apply"] == true {
+				m.appliedPatches++
+			}
+			placement, move := body["placement"].(float64)
 			delete(body, "apply")
 			delete(body, "id")
+			delete(body, "placement")
 			for k, v := range body {
 				m.items[idx][k] = v
+			}
+			if move {
+				rule := m.items[idx]
+				m.items = append(m.items[:idx], m.items[idx+1:]...)
+				idx = min(int(placement), len(m.items))
+				m.items = append(m.items[:idx], append([]map[string]any{rule}, m.items[idx:]...)...)
 			}
 			resp := map[string]any{"id": idx}
 			for k, v := range m.items[idx] {
 				resp[k] = v
 			}
 			writeEnvelope(w, 200, resp)
+
+		case r.URL.Path == "/api/v2/firewall/apply" && r.Method == http.MethodPost:
+			m.applies++
+			writeEnvelope(w, 200, nil)
 
 		case r.URL.Path == "/api/v2/firewall/rule" && r.Method == http.MethodDelete:
 			idx, err := strconv.Atoi(r.URL.Query().Get("id"))

@@ -3,12 +3,13 @@
 This file tracks coverage against the pfSense REST API v2
 (`pfrest/pfSense-pkg-RESTAPI` v2.10.0).
 
-## Implemented — 62 resources + 4 data sources
+## Implemented — 63 resources + 4 data sources
 
 | Terraform resource | API model | ID strategy |
 | --- | --- | --- |
 | `pfsense_firewall_alias` | `FirewallAlias` | natural key: `name` |
 | `pfsense_firewall_rule` | `FirewallRule` | natural key: unique `descr` |
+| `pfsense_firewall_rule_order` | `FirewallRule` (`placement`) | the interface; orders rules by `tracker` |
 | `pfsense_firewall_schedule` | `FirewallSchedule` | natural key: `name` |
 | `pfsense_firewall_nat_port_forward` | `PortForward` | composite: `interface` + `protocol` + `destination` + `destination_port` |
 | `pfsense_firewall_nat_one_to_one` | `OneToOneNAT` | natural key: `descr` |
