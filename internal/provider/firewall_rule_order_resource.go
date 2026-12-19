@@ -8,6 +8,7 @@ import (
 	"github.com/elacy/terraform-provider-pfsense/v2/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -33,6 +34,7 @@ type firewallRuleOrderResource struct{ client *client.Client }
 
 var _ resource.Resource = (*firewallRuleOrderResource)(nil)
 var _ resource.ResourceWithConfigure = (*firewallRuleOrderResource)(nil)
+var _ resource.ResourceWithModifyPlan = (*firewallRuleOrderResource)(nil)
 
 const (
 	firewallApply = "/api/v2/firewall/apply"
@@ -79,9 +81,36 @@ func (r *firewallRuleOrderResource) Schema(_ context.Context, _ resource.SchemaR
 				Required:    true,
 				ElementType: types.StringType,
 				Description: "The `tracker` IDs of the rules that start the interface, in evaluation order.",
-				Validators:  []validator.List{listvalidator.SizeAtLeast(1), listvalidator.UniqueValues()},
+				Validators:  []validator.List{listvalidator.SizeAtLeast(1)},
 			},
 		},
+	}
+}
+
+// ModifyPlan rejects a rule listed twice. It is not a validator because
+// OpenTofu's mock provider validates with the real provider but gives every
+// rule the same tracker, so no mocked configuration could order two rules.
+// Mocked plans skip ModifyPlan.
+func (r *firewallRuleOrderResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	var plan firewallRuleOrderModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	seen := map[string]bool{}
+	for i, elem := range plan.Trackers.Elements() {
+		tracker, ok := elem.(types.String)
+		if !ok || tracker.IsUnknown() || tracker.IsNull() {
+			continue
+		}
+		if seen[tracker.ValueString()] {
+			resp.Diagnostics.AddAttributeError(path.Root("trackers").AtListIndex(i), "Rule listed twice",
+				fmt.Sprintf("Rule %s is listed more than once; each rule has one place in the order.", tracker.ValueString()))
+		}
+		seen[tracker.ValueString()] = true
 	}
 }
 

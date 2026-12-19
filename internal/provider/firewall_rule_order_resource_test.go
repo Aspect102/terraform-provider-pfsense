@@ -200,3 +200,23 @@ func TestFirewallRuleOrderWrongInterface(t *testing.T) {
 		},
 	})
 }
+
+// TestFirewallRuleOrderDuplicate rejects a rule listed twice when planning.
+func TestFirewallRuleOrderDuplicate(t *testing.T) {
+	mock := &firewallRuleMock{}
+	srv := httptest.NewServer(mock.handler())
+	defer srv.Close()
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: ruleOrderHCL(srv.URL, "opt13", "a", "b", "c")},
+			{
+				Config:      ruleOrderHCL(srv.URL, "opt13", "a", "b", "a"),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Rule [0-9]+ is listed more than once`),
+			},
+		},
+	})
+}
