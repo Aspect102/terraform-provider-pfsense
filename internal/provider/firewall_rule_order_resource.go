@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/elacy/terraform-provider-pfsense/v2/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
@@ -35,6 +36,7 @@ type firewallRuleOrderResource struct{ client *client.Client }
 var _ resource.Resource = (*firewallRuleOrderResource)(nil)
 var _ resource.ResourceWithConfigure = (*firewallRuleOrderResource)(nil)
 var _ resource.ResourceWithModifyPlan = (*firewallRuleOrderResource)(nil)
+var _ resource.ResourceWithImportState = (*firewallRuleOrderResource)(nil)
 
 const (
 	firewallApply = "/api/v2/firewall/apply"
@@ -65,7 +67,9 @@ func (r *firewallRuleOrderResource) Configure(ctx context.Context, req resource.
 func (r *firewallRuleOrderResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "Keeps the listed firewall rules at the top of an interface, in the listed order. " +
-			"Rules not listed keep their relative order below them. Destroying this resource leaves the rules where they are.",
+			"Rules not listed keep their relative order below them. Destroying this resource leaves the rules where they are. " +
+			"Import by interface (or `floating`): the imported order lists the rules at the top of the interface, " +
+			"up to the first rule linked to a port forward.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:      true,
@@ -148,6 +152,11 @@ func (r *firewallRuleOrderResource) apply(ctx context.Context, plan *firewallRul
 
 // Read reports the rules that start the interface, as many as are managed, so
 // a rule moved or added above them outside Terraform shows up as a change.
+//
+// An imported order has no count yet. It takes the rules that start the
+// interface up to the first one linked to a port forward: pfSense manages those
+// through the forward, so they are never ordered, and the rules above them are
+// the ones a configuration adopting the interface lists.
 func (r *firewallRuleOrderResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state firewallRuleOrderModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -160,14 +169,25 @@ func (r *firewallRuleOrderResource) Read(ctx context.Context, req resource.ReadR
 		return
 	}
 	on := interfaceRules(rules, state.Interface.ValueString())
-	first := make([]string, 0, len(state.Trackers.Elements()))
-	for _, rule := range on[:min(len(on), len(state.Trackers.Elements()))] {
+	if !state.Trackers.IsNull() {
+		on = on[:min(len(on), len(state.Trackers.Elements()))]
+	} else if linked := slices.IndexFunc(on, func(rule ruleRef) bool { return rule.Linked }); linked >= 0 {
+		on = on[:linked]
+	}
+	first := make([]string, 0, len(on))
+	for _, rule := range on {
 		first = append(first, rule.Tracker)
 	}
 	trackers, d := types.ListValueFrom(ctx, types.StringType, first)
 	resp.Diagnostics.Append(d...)
 	state.Trackers = trackers
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
+
+// ImportState takes the interface, or `floating`, as the ID.
+func (r *firewallRuleOrderResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("interface"), req.ID)...)
 }
 
 // Delete leaves the rules where they are: without the resource, nothing keeps
@@ -229,6 +249,8 @@ type ruleRef struct {
 	Tracker    string
 	Interfaces []string
 	Floating   bool
+	// Linked rules belong to a port forward (`associated_rule_id`).
+	Linked bool
 }
 
 func (r ruleRef) on(iface string) bool {
@@ -259,6 +281,7 @@ func (r *firewallRuleOrderResource) listRules(ctx context.Context) ([]ruleRef, e
 			Tracker:    objectKey(obj, "tracker"),
 			Interfaces: getStringSlice(obj, "interface"),
 			Floating:   floating != nil && *floating,
+			Linked:     objectKey(obj, "associated_rule_id") != "",
 		})
 	}
 	return rules, nil

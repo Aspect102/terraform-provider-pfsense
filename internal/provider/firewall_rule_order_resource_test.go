@@ -220,3 +220,69 @@ func TestFirewallRuleOrderDuplicate(t *testing.T) {
 		},
 	})
 }
+
+// importedOrderHCL orders opt13 by literal trackers, importing the order first
+// if asked to.
+func importedOrderHCL(url string, imports bool, trackers ...string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, `
+provider "pfsense" {
+  url     = %q
+  api_key = "test-key"
+}
+
+resource "pfsense_firewall_rule_order" "this" {
+  interface = "opt13"
+  trackers  = ["%s"]
+}
+`, url, strings.Join(trackers, `", "`))
+	if imports {
+		b.WriteString(`
+import {
+  to = pfsense_firewall_rule_order.this
+  id = "opt13"
+}
+`)
+	}
+	return b.String()
+}
+
+// TestFirewallRuleOrderImport adopts the order of an interface whose rules are
+// split by a rule linked to a port forward. Importing the rules above it plans
+// no change; listing the rule below it moves that rule up.
+func TestFirewallRuleOrderImport(t *testing.T) {
+	mock := &firewallRuleMock{items: []map[string]any{
+		{"interface": []any{"opt13"}, "descr": "a", "tracker": float64(1)},
+		{"interface": []any{"lan"}, "descr": "lan-1", "tracker": float64(2)},
+		{"interface": []any{"opt13"}, "descr": "b", "tracker": float64(3)},
+		{"interface": []any{"opt13"}, "descr": "forward", "tracker": float64(4), "associated_rule_id": "nat_5f0c"},
+		{"interface": []any{"opt13"}, "descr": "c", "tracker": float64(5)},
+	}}
+	srv := httptest.NewServer(mock.handler())
+	defer srv.Close()
+
+	const addr = "pfsense_firewall_rule_order.this"
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: importedOrderHCL(srv.URL, true, "1", "3"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionNoop)},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					mock.checkOrder("opt13", []string{"a", "b", "forward", "c"}, 0),
+					resource.TestCheckResourceAttr(addr, "id", "opt13"),
+				),
+			},
+			{
+				Config: importedOrderHCL(srv.URL, false, "1", "3", "5"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				Check: mock.checkOrder("opt13", []string{"a", "b", "c", "forward"}, 1),
+			},
+		},
+	})
+}
